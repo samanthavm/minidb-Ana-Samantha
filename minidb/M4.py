@@ -34,7 +34,7 @@ def tokenize(consulta: str):
     return tokens
 
 
-class SelectParser:
+class SQLParser:
     def __init__(self, tokens):
         self.tokens = tokens
         self.posicao = 0
@@ -54,8 +54,18 @@ class SelectParser:
             raise SyntaxError(f"Esperado '{esperado_valor}', obtido '{valor}'")
         self.posicao += 1
         return valor
-
     def parse(self):
+        tipo, valor = self._atual()
+        if tipo == 'PALAV_CHAVE' :
+            if valor == 'SELECT':
+                return self.parse_select()
+            elif valor == 'CREATE':
+                return self.parse_create()
+            elif valor == 'INSERT':
+                return self.parse_insert()
+        raise SyntaxError(f"Comando SQL não reconhecido: {valor}")
+
+    def parse_select(self):
         # Espera 'SELECT' (Exige que o 1º token seja a palavra select)
         self._consumir('PALAV_CHAVE', 'SELECT')
 
@@ -94,4 +104,57 @@ class SelectParser:
             "colunas": colunas,
             "tabela": tabela,
             "condicao": condicao
+        }
+    def parse_create(self):
+        self._consumir('PALAV_CHAVE', 'CREATE')
+        self._consumir('PALAV_CHAVE', 'TABLE')
+        tabela = self._consumir('IDENTIFICADOR')
+        self._consumir('SIMBOLO', '(')
+        colunas = []
+        while True:
+            nome_col = self._consumir('IDENTIFICADOR')
+            tipo_col = self._consumir('IDENTIFICADOR')
+            tamanho_col = None
+            if tipo_col == 'CHAR':
+                self._consumir('SIMBOLO', '(')
+                tamanho_col = int(self._consumir('NUMERO'))
+                self._consumir('SIMBOLO', ')')
+            colunas.append((nome_col, tipo_col, tamanho_col))
+            if self._atual() == ('SIMBOLO', ','):
+                self._consumir('SIMBOLO', ',')
+            else:
+                break
+        self._consumir('SIMBOLO', ')')
+        return {
+            "tipo": "CREATE",
+            "tabela": tabela,
+            "colunas": colunas
+        }
+    def parse_insert(self):
+        self._consumir('PALAV_CHAVE', 'INSERT')
+        self._consumir('PALAV_CHAVE', 'INTO')
+        tabela = self._consumir('IDENTIFICADOR')
+        self._consumir('PALAV_CHAVE', 'VALUES')
+        self._consumir('SIMBOLO', '(')
+
+        valores = []
+        while True:
+            _, val = self._atual()
+            if self._atual()[0] in ('NUMERO', 'STRING','IDENTIFICADOR'):
+                token_val = self._consumir()
+                v = token_val[1]
+                if token_val[0] == 'NUMERO':
+                    v = INT(val) if '.' not in val else FLOAT(val)
+                valores.append(v)
+            else:
+                raise SyntaxError(f"Valor inválido no INSERT:{val}")
+            if self._atual() == ('SIMBOLO', ','):
+                self._consumir('SIMBOLO', ',')
+            else:
+                break
+        self._consumir('SIMBOLO', ')')
+        return {
+            "tipo": "INSERT",
+            "tabela": tabela,
+            "valores": valores
         }
