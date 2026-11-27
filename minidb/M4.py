@@ -6,11 +6,11 @@ import struct
 REGEX_TOKENS = re.compile(
     r"""
     (?P<ESPACO_BRANCO>\s+) |
-    (?P<PALAV_CHAVE>SELECT|FROM|WHERE|AND|OR) |
+    (?P<PALAV_CHAVE>\b(?:SELECT|FROM|WHERE|AND|OR|CREATE|TABLE|INSERT|INTO|VALUES)\b) |
     (?P<IDENTIFICADOR>[a-zA-Z_][a-zA-Z0-9_]*) |  # Os identificadores começam obrigatoriamente com uma letra ou sublinhado
-    (?P<NUMERO>\d+(\.\d+)?) | # Serve para validar números inteiros e números decimais
+    (?P<NUMERO>-?\d+(\.\d+)?) | # Serve para validar números inteiros e números decimais
     (?P<STRING>'[^']*'|"[^"]*") |
-    (?P<SIMBOLO>[,\*=<>!]|\S)
+    (?P<SIMBOLO><=|>=|!=|<>|[,\*=<>!()]|\S)
     """,
     re.VERBOSE | re.IGNORECASE
 )
@@ -20,7 +20,7 @@ REGEX_TOKENS = re.compile(
 
 def tokenize(consulta: str):
     tokens = []
-    for encontrado in REGEX_TOKENS.finditer(consulta.strip()):
+    for encontrado in REGEX_TOKENS.finditer(consulta.strip().rstrip(';')):
         # consulta.strip() remove espaços em branco, tabulações que estejam no início e no fim de uma string
         # finditer é um método que procura correspondências da expressão regular ao longo do código e retorna um iterador
         tipo = encontrado.lastgroup
@@ -54,9 +54,10 @@ class SQLParser:
             raise SyntaxError(f"Esperado '{esperado_valor}', obtido '{valor}'")
         self.posicao += 1
         return valor
+
     def parse(self):
         tipo, valor = self._atual()
-        if tipo == 'PALAV_CHAVE' :
+        if tipo == 'PALAV_CHAVE':
             if valor == 'SELECT':
                 return self.parse_select()
             elif valor == 'CREATE':
@@ -96,8 +97,13 @@ class SQLParser:
             self._consumir('PALAV_CHAVE', 'WHERE')
             colu_cond = self._consumir('IDENTIFICADOR') # consome a coluna do filtro
             operador = self._consumir('SIMBOLO') # consome operador da comparação, ex: =, <
+            tipo_val, _ = self._atual()
             valor_cond = self._consumir() # consome valor a comparar
-            condicao = (colu_cond, operador, valor_cond[1]) # Junta estes três elementos num tuplo limpo (coluna, operador, valor)
+            if tipo_val == 'NUMERO':
+                valor_cond = int(valor_cond) if '.' not in valor_cond else float(valor_cond)
+            elif tipo_val == 'STRING':
+                valor_cond = valor_cond[1:-1]
+            condicao = (colu_cond, operador, valor_cond) # Junta estes três elementos num tuplo limpo (coluna, operador, valor)
 
         return {
             "tipo": "SELECT",
@@ -105,6 +111,7 @@ class SQLParser:
             "tabela": tabela,
             "condicao": condicao
         }
+
     def parse_create(self):
         self._consumir('PALAV_CHAVE', 'CREATE')
         self._consumir('PALAV_CHAVE', 'TABLE')
@@ -113,7 +120,7 @@ class SQLParser:
         colunas = []
         while True:
             nome_col = self._consumir('IDENTIFICADOR')
-            tipo_col = self._consumir('IDENTIFICADOR')
+            tipo_col = self._consumir('IDENTIFICADOR').upper()
             tamanho_col = None
             if tipo_col == 'CHAR':
                 self._consumir('SIMBOLO', '(')
@@ -130,6 +137,7 @@ class SQLParser:
             "tabela": tabela,
             "colunas": colunas
         }
+
     def parse_insert(self):
         self._consumir('PALAV_CHAVE', 'INSERT')
         self._consumir('PALAV_CHAVE', 'INTO')
@@ -139,12 +147,13 @@ class SQLParser:
 
         valores = []
         while True:
-            _, val = self._atual()
-            if self._atual()[0] in ('NUMERO', 'STRING','IDENTIFICADOR'):
-                token_val = self._consumir()
-                v = token_val[1]
-                if token_val[0] == 'NUMERO':
-                    v = INT(val) if '.' not in val else FLOAT(val)
+            tipo_val, val = self._atual()
+            if tipo_val in ('NUMERO', 'STRING', 'IDENTIFICADOR'):
+                v = self._consumir()
+                if tipo_val == 'NUMERO':
+                    v = int(v) if '.' not in v else float(v)
+                elif tipo_val == 'STRING':
+                    v = v[1:-1]
                 valores.append(v)
             else:
                 raise SyntaxError(f"Valor inválido no INSERT:{val}")

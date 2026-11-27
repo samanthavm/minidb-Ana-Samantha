@@ -1,0 +1,19 @@
+{
+  "alunos": [
+    [
+      "id",
+      "INT",
+      null
+    ],
+    [
+      "nome",
+      "CHAR",
+      20
+    ],
+    [
+      "nota",
+      "FLOAT",
+      null
+    ]
+  ]
+}
