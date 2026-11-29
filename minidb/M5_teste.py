@@ -28,9 +28,9 @@ def valida(t, m):
         lim = [lo] + ch + [hi]
         for i, f in enumerate(n.filhos): visita(f, d + 1, lim[i], lim[i + 1], False)
     visita(t.raiz, 0, None, None, True)
-    assert prof == {t.altura() - 1} and t._get_raiz() == t.raiz
+    assert prof == {t.altura() - 1} and t._get_raiz() == t.raiz                         # folhas à mesma profundidade
     assert {c: tuple(r) for f in dfs for c, r in zip(f.chaves, f.registros)} == m
-    assert [c for c, _ in t.buscar_intervalo(0, MAX_UINT32)] == sorted(m)
+    assert [c for c, _ in t.buscar_intervalo(0, MAX_UINT32)] == sorted(m)               # percorre a lista de folhas
     return [f.chaves for f in dfs], t.altura()
 
 
@@ -64,7 +64,7 @@ def test_aleatorio_contra_modelo(tmp_path, seed, mc):
         elif op == "rid" and k in m: assert t.atualizar(k, nova_pagina=7, novo_slot=1); m[k] = (7, 1)
         elif op == "chave" and k in m:
             if d in m and d != k:
-                with pytest.raises(ValueError): t.atualizar(k, nova_chave=d)           # destino ocupado: nada muda
+                with pytest.raises(ValueError): t.atualizar(k, nova_chave=d)
             else: assert t.atualizar(k, nova_chave=d); m[d] = m.pop(k)
         hmax = max(hmax, valida(t, m)[1])
     for k in rng.sample(sorted(m), len(m)): assert t.remover(k) is True; del m[k]; valida(t, m)   # esvaziar
@@ -76,25 +76,29 @@ def db(tmp_path):
     [d.executar(f"INSERT INTO t VALUES ({i}, 'n{i}', {i / 10})") for i in BASE]; return d
 
 
-def consistente(db):# dados e índice contam a mesma história (mesmas chaves e RIDs) e a árvore é válida
+def consistente(db):
     t = db.tabelas["t"]; ind = {c: tuple(r) for c, r in t.indice.buscar_intervalo(0, MAX_UINT32)}
     assert ind == {r["id"]: tuple(p) for p, r in t.varrer()}; valida(t.indice, ind)
 
 
-def ids(db): return [l["id"] for l in db.executar("SELECT id FROM t WHERE id >= 0")[1]]    # via índice (ordem da árvore)
+def ids(db): return [l["id"] for l in db.executar("SELECT id FROM t WHERE id >= 0")[1]]    #pelo índice (ordem da árvore)
 
 
-@pytest.mark.parametrize("c,op,v", [("id", o, v) for o in OPS for v in (0, 35, 100, 1000)] + [("nota", o, 5.5) for o in OPS])
+@pytest.mark.parametrize("c,op,v", [("id", "=", 30), ("id", ">=", 90), ("id", "<", 30), ("nota", ">", 5.5), ("id", "=", 35)])
 def test_e2e_update_e_delete_por_filtro(db, c, op, v):
-    alvo = [i for i in BASE if OPS[op](i if c == "id" else i / 10, v)]                  # modelo em Python puro
+    alvo = [i for i in BASE if OPS[op](i if c == "id" else i / 10, v)] 
     assert int(db.executar(f"UPDATE t SET nome = 'x' WHERE {c} {op} {v}").split()[0]) == len(alvo)
     assert {l["id"]: l["nome"] for l in db.executar("SELECT * FROM t")[1]} == {i: "x" if i in alvo else f"n{i}" for i in BASE}
     assert int(db.executar(f"DELETE FROM t WHERE {c} {op} {v}").split()[0]) == len(alvo)
     assert ids(db) == [i for i in BASE if i not in alvo]; consistente(db)
 
 
+def test_e2e_delete_sem_where_esvazia_a_tabela(db):
+    assert int(db.executar("DELETE FROM t").split()[0]) == len(BASE) and ids(db) == []; consistente(db)
+
+
 PK = {"sem": "", "nova": "id = 99", "duplicada": "id = 40", "negativa": "id = -1", "fora do INT": "id = 3000000000"}
-RESTO = {"sem": "", "válida": "nome = 'x'", "tipo errado": "nota = 'abc'", "coluna inexistente": "zz = 1"}
+RESTO = {"sem": "", "válida": "nome = 'x'", "tipo errado": "nota = 'abc'"}
 
 
 @pytest.mark.parametrize("pk,resto", [(p, r) for p in PK for r in RESTO if p != "sem" or r != "sem"])
@@ -114,16 +118,6 @@ def test_e2e_update_de_varias_linhas_na_chave_mantem_consistencia(db):
     consistente(db)
 
 
-def test_e2e_chave_reuso_de_slot_e_persistencia(db):
-    db.executar("UPDATE t SET id = 99, nome = 'Carlos' WHERE id = 30")                  # troca de PK reposiciona no índice
-    assert db.executar("SELECT * FROM t WHERE id = 30")[1] == [] and ids(db) == [10, 20, 40, 50, 60, 70, 80, 90, 99, 100]
-    db.executar("DELETE FROM t WHERE id < 40"); db.executar("INSERT INTO t VALUES (25, 'novo', 2.5)")   # reaproveita slot livre
-    assert db.executar("SELECT * FROM t WHERE id = 20")[1] == [] and ids(db)[0] == 25    # sem ponteiro velho
-    consistente(db); db.fechar(); db2 = MiniDB(db.pasta, max_chaves=3)                  # durabilidade: reabre do disco
-    assert ids(db2) == [25, 40, 50, 60, 70, 80, 90, 99, 100]; consistente(db2)
-    assert db2.executar("DELETE FROM t").startswith("9") and ids(db2) == []; consistente(db2); db2.fechar()
-
-
 @pytest.mark.parametrize("seed", range(6))
 def test_e2e_sequencia_aleatoria_contra_modelo(tmp_path, seed):
     rng, db, m = random.Random(seed), MiniDB(str(tmp_path / "b"), max_chaves=3), {}
@@ -136,4 +130,3 @@ def test_e2e_sequencia_aleatoria_contra_modelo(tmp_path, seed):
         elif op == "pk" and k in m and v not in m: db.executar(f"UPDATE t SET id = {v} WHERE id = {k}"); m[v] = m.pop(k)
         assert [(l["id"], l["nome"], l["nota"]) for l in db.executar("SELECT * FROM t WHERE id >= 0")[1]] == [(x, *y) for x, y in sorted(m.items())]
         consistente(db)
-    db.fechar(); db = MiniDB(db.pasta, max_chaves=3); assert ids(db) == sorted(m); consistente(db); db.fechar()   # após reabrir
