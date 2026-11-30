@@ -8,6 +8,7 @@ from M2 import Cache
 from M5 import ArvoreBMaisM5, SQLParserM5, tokenize_m5
 
 MAX_UINT32 = (2 ** 32) - 1
+MAX_INT32 = (2 ** 31) - 1                # maior valor que cabe numa coluna INT (struct 'i')
 
 OPS = {
     '=': operator.eq,
@@ -122,6 +123,14 @@ class Tabela:
 
     def escrever_registro(self, pg: int, sl: int, valores) -> None:
         dados = self.serializar(valores, ativo=1)
+        frame = self.cache.fixa(pg)
+        try:
+            off = TAMANHO_CABECALHO + sl * self.tam_reg
+            frame[off: off + self.tam_reg] = dados
+        finally:
+            self.cache.solta(pg, sujou=True)
+
+    def escrever_bytes(self, pg: int, sl: int, dados: bytes) -> None:
         frame = self.cache.fixa(pg)
         try:
             off = TAMANHO_CABECALHO + sl * self.tam_reg
@@ -285,25 +294,44 @@ class MiniDB:
             if c not in tabela.nomes_colunas:
                 raise ValueError(f"Coluna '{c}' não existe na tabela '{tabela.nome}'.")
 
-        rids = self._buscar_rids(tabela, cmd["condicao"])
-        atualizados = 0
-        for pg, sl in rids:
+        #validação 
+        plano = []                              # (pg, sl, chave_antiga, chave_nova, bytes_serializados)
+        for pg, sl in self._buscar_rids(tabela, cmd["condicao"]):
             reg = tabela.ler_registro(pg, sl)
             if reg is None:
                 continue
-            chave_antiga = reg[tabela.col_pk]
             novo_reg = dict(reg)
             novo_reg.update(alteracoes)
-            chave_nova = novo_reg[tabela.col_pk]
+            chave_antiga, chave_nova = reg[tabela.col_pk], novo_reg[tabela.col_pk]
 
             if chave_nova != chave_antiga:
-                if not isinstance(chave_nova, int) or chave_nova < 0:
+                if not isinstance(chave_nova, int) or isinstance(chave_nova, bool) or chave_nova < 0:
                     raise ValueError("A nova chave primária deve ser um inteiro >= 0.")
-                tabela.indice.atualizar(chave_antiga, nova_chave=chave_nova)
+                if chave_nova > MAX_INT32:
+                    raise ValueError(f"A chave {chave_nova} excede o limite do tipo INT ({MAX_INT32}).")
+            try:
+                dados = tabela.serializar([novo_reg[c] for c in tabela.nomes_colunas])
+            except (ValueError, TypeError, struct.error) as e:
+                raise ValueError(f"Valor inválido no UPDATE: {e}") from e
+            plano.append((pg, sl, chave_antiga, chave_nova, dados))
 
-            tabela.escrever_registro(pg, sl, [novo_reg[c] for c in tabela.nomes_colunas])
-            atualizados += 1
-        return f"{atualizados} registo(s) atualizado(s) em '{tabela.nome}'."
+        mudam = [p for p in plano if p[3] != p[2]]
+        antigas = {p[2] for p in mudam}
+        novas = [p[3] for p in mudam]
+        if len(set(novas)) != len(novas):
+            raise ValueError("UPDATE geraria chaves primárias duplicadas.")
+        for nova in novas:
+            if nova not in antigas and tabela.indice.buscar(nova) is not None:
+                raise ValueError(f"Chave {nova} já existe na tabela '{tabela.nome}'.")
+
+        #aplicação depois da validação
+        for _, _, antiga, _, _ in mudam:        # remove todas as chaves antigas primeiro
+            tabela.indice.remover(antiga)
+        for pg, sl, _, nova, _ in mudam:        # o RID (pg, sl) do registo não muda: só a chave
+            tabela.indice.inserir(nova, pg, sl)
+        for pg, sl, _, _, dados in plano:
+            tabela.escrever_bytes(pg, sl, dados)
+        return f"{len(plano)} registo(s) atualizado(s) em '{tabela.nome}'."
 
     def _exec_delete(self, cmd):
         tabela = self._obter_tabela(cmd["tabela"])
